@@ -1,0 +1,66 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Virtual Environment
+venv/
+venv_*/
+ENV/
+env/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+server.log
+nohup.out
+
+# MinIO/图片缓存
+*.png
+*.jpg
+*.jpeg
+*.gif
+3d_fig_*.png
+
+# 临时文件
+*.tmp
+*.temp
+*.bak
+*.orig
+
+# 数据文件（可选，根据需要调整）
+# data/
+# *.tif
+# *.graphml
+
+# 历史备份目录
+old/
+
+# 测试输出
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 项目特定
+*.html
+map_*.html
+
+# SQL文件（可能包含敏感数据）
+sql/
+*.sql

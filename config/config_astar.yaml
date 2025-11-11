@@ -1,0 +1,68 @@
+# A*路径规划配置文件
+
+# 地图数据
+map_data:
+  # DEM高程数据文件路径（GeoTIFF格式）
+  dem_file: "data/terrain/srtm_real_90m.tif"
+  
+  # OSM道路网络数据（GraphML格式）
+  osm_file: "data/osm/road_network.graphml"
+  
+  # 地图边界 [min_lon, min_lat, max_lon, max_lat]
+  bounds: [105.85, 38.25, 105.95, 38.32]
+  
+  # 分辨率（米/像素）
+  resolution: 100
+
+# A*算法参数
+algorithm:
+  # 搜索分辨率（经纬度单位）
+  search_resolution: 0.0001  # 约10米
+  
+  # 最大搜索节点数
+  max_nodes: 100000
+  
+  # 启发式函数权重（越大越快但不一定最优）
+  heuristic_weight: 1.2
+  
+  # 路径平滑度（贝塞尔曲线插值点数）
+  smoothness: 5
+
+# 车辆移动成本参数
+vehicle_cost:
+  road_types:
+    highway: 1.0      # 高速公路
+    primary: 1.2      # 主干道
+    secondary: 1.5    # 次干道
+    tertiary: 2.0     # 支路
+    offroad: 5.0      # 越野
+  
+  # 坡度惩罚系数
+  slope_penalty: 3.0
+  max_slope: 45.0     # 最大可通行坡度
+
+# 无人机移动成本参数
+uav_cost:
+  # 高程差惩罚系数
+  elevation_penalty: 0.5
+  elevation_base: 1000.0  # 参考高度（米）
+  
+  # 禁飞区惩罚
+  restricted_airspace_penalty: 10.0
+
+# 机器狗移动成本参数
+robot_dog_cost:
+  # 坡度阈值
+  slope_threshold: 30.0
+  
+  # 低坡度惩罚
+  low_slope_penalty: 1.0
+  
+  # 高坡度惩罚
+  high_slope_penalty: 2.0
+
+# 数据缓存
+cache:
+  enabled: true
+  cache_dir: "/tmp/pathfinding_cache"
+  ttl: 3600  # 缓存有效期（秒）

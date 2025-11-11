@@ -1,0 +1,10 @@
+mysql:
+  host: "192.168.31.40"
+  port: 33060
+  user: "root"
+  password: "mysqlzmkj123456"
+  database: "zmkj_all_terrain"
+  connect_timeout: 3
+  read_timeout: 5
+  write_timeout: 5
+

@@ -1,0 +1,14 @@
+[tool.black]
+line-length = 100
+target-version = ["py310"]
+exclude = "venv_astar|old|docs|data"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = ["venv_astar", "old", "docs", "data"]
+
+[tool.ruff.lint]
+extend-select = ["E", "F", "I", "UP"]
+ignore = []
+per-file-ignores = {"astar/astar_pathfinding.py" = ["E501","F401","I001","UP006","UP035","UP045"], "astar/terrain_classification.py" = ["I001","UP006","UP035","UP045"], "astar/__init__.py" = ["I001"]}
