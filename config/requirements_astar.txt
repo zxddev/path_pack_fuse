@@ -5,8 +5,8 @@ numpy>=1.21.0
 pyyaml>=6.0
 
 # 地形数据处理
+# 仅使用 rasterio 读取 GeoTIFF；GDAL Python 绑定易与系统 libgdal 版本冲突，非必需不强制安装
 rasterio>=1.3.0
-GDAL>=3.4.0
 
 # OSM道路网络
 osmnx>=1.2.0

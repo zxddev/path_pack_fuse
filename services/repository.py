@@ -176,3 +176,22 @@ class Repository:
                 )
             )
         return out
+
+    def get_equipment_car_by_code(self, car_code: str) -> EquipmentCarRow:
+        sql = (
+            "SELECT car_code, `type`, troops_id, load_length, load_width, load_height, load_weight "
+            "FROM equipment_cars WHERE car_code=%s LIMIT 1"
+        )
+        res = self._client.query(sql, (car_code,))
+        if not res.rows:
+            raise RuntimeError(f"未找到车辆: car_code={car_code}")
+        r = res.rows[0]
+        return EquipmentCarRow(
+            car_code=str(r["car_code"]),
+            type=int(r["type"]),
+            troops_id=int(r["troops_id"]) if r.get("troops_id") is not None else 0,
+            load_length=float(r["load_length"]) if r.get("load_length") is not None else None,
+            load_width=float(r["load_width"]) if r.get("load_width") is not None else None,
+            load_height=float(r["load_height"]) if r.get("load_height") is not None else None,
+            load_weight=float(r["load_weight"]) if r.get("load_weight") is not None else None,
+        )

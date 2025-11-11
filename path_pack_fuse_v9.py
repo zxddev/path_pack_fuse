@@ -1671,8 +1671,7 @@ def uav_pack_plan(urgent_material_info, uav_info):
 # 新增：设备分类处理函数
 def classify_devices(end_items, custom_devices={}, vehicle_mapping=None):
     """将设备按类型分类。优先使用DB车表equipment_cars进行车辆识别；其余必须在custom_devices中声明。"""
-    if vehicle_mapping is None:
-        vehicle_mapping = vehicle_id_mapping
+    # 不再使用硬编码车辆映射，vehicle_mapping 参数仅保留接口兼容
     
     traditional_vehicles = []  # 传统车辆 0-99
     uav_list = []             # 无人机 100-199  
@@ -2214,45 +2213,43 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
         final_results[i]["start_point"] = final_via_routes_values[i][0]
         final_results[i]["end_point"] = final_via_routes_values[i][-1]
         final_results[i]["carPassBy"] = final_via_routes_values[i][1:-1]
+        try:
+            car_code = final_results[i].get("car_code")
+            pts_total = sum(len(seg) for seg in final_results[i]["carPath"]) if isinstance(final_results[i]["carPath"], list) else 0
+            logger.info(f"车辆{car_code} 路径规划成功，总点数: {pts_total}")
+        except Exception:
+            pass
         # final_results[i]["car_code"] = kk2 + i + 1
     print(f"\n规划所得的所有车：{final_car_type}")  # =====================================================
     print(f"规划所得的起点、途径营地、终点：{final_via_routes}")  # =====================================================
     
     # 处理未被分配的机器狗和无人机作为普通运输工具
     # 从delivery_car_info重建设备列表
-    from_end_items_dogs = []
-    from_end_items_uavs = []
+    from_end_items_dogs: List[Dict[str, Any]] = []
+    from_end_items_uavs: List[Dict[str, Any]] = []
     
-    # 从delivery_car_info获取无人机和机器狗信息
+    # 从delivery_car_info获取无人机和机器狗信息（DB驱动；无人机需custom_devices给定）
     for item in delivery_car_info:
         car_type = item.get("car_type", 0)
         start_location = item.get("start_location", "支援保障队")
-        
-        # 机器狗 (200-299)
+        car_num = int(item.get("car_num", 0) or 0)
+        # 机器狗（200-299）：从DB支援保障队拉取对应设备car_code
         if 200 <= car_type < 300:
-            # 从vehicle_id_mapping查找对应的设备ID
-            if start_location in vehicle_id_mapping:
-                for device_id, device_type in vehicle_id_mapping[start_location].items():
-                    if device_type == car_type:
-                        from_end_items_dogs.append({
-                            'id': device_id,
-                            'type': car_type,
-                            'location': start_location
-                        })
-                        break
-        # 无人机 (100-199)
+            try:
+                support = _repo.get_troop_by_name_flag(start_location, 0)
+                all_cars = _repo.get_equipment_cars_by_troops_id(support.id)
+                dog_ids = [c.car_code for c in all_cars if c.type == 2]
+                for idx, cid in enumerate(dog_ids[:max(0, car_num) or len(dog_ids)]):
+                    from_end_items_dogs.append({'id': cid, 'type': car_type, 'location': start_location})
+            except Exception as e:
+                logger.error(f"加载机器狗设备失败: {start_location}, 错误: {e}")
+        # 无人机（100-199）：仅当delivery_car_info中显式提供设备id才纳入（避免兜底）
         elif 100 <= car_type < 200:
-            if start_location in vehicle_id_mapping:
-                for device_id, device_type in vehicle_id_mapping[start_location].items():
-                    if device_type == car_type:
-                        from_end_items_uavs.append({
-                            'id': device_id,
-                            'type': car_type,
-                            'location': start_location
-                        })
-                        break
+            dev_id = item.get('id')
+            if isinstance(dev_id, str):
+                from_end_items_uavs.append({'id': dev_id, 'type': car_type, 'location': start_location})
     
-    # 为机器狗生成路径和基础信息
+    # 为机器狗生成路径和基础信息（仅当明确目标可确定时，否则跳过以避免兜底）
     for dog in from_end_items_dogs:
         device_id = dog.get('id')
         car_type = dog.get('type')
@@ -2261,11 +2258,23 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
         # 检查该设备是否已被使用于特殊物资运输
         if not any(d.get("dog_id") == device_id for d in dog_transport_plan):
             # 获取起点和终点信息以生成路径
-            start_idx = next((i for i, loc in enumerate(locations) if loc['name'] == location), 0)
-            end_idx = next((i for i, loc in enumerate(locations) if '营' in loc['name']), 1)  # 默认送到第一个营地
-            
-            start_point = locations[start_idx] if start_idx < len(locations) else locations[0]
-            end_point = locations[end_idx] if end_idx < len(locations) else locations[1]
+            # 起点
+            start_point = next((loc for loc in locations if loc['name'] == location), None)
+            if not start_point:
+                logger.error(f"未能从DB定位机器狗起点: {location}，跳过")
+                continue
+            # 目的地必须在请求的物资需求中出现，否则不做默认/兜底
+            demand_targets = {it.get('guaranteeObject') for it in material_info if it.get('guaranteeObject')}
+            if not demand_targets:
+                logger.error("未找到任何明确的目的地(guaranteeObject)，跳过未分配机器狗")
+                continue
+            # 选择第一个需求目的地（无需兜底/猜测：按请求显式提供的目标集合）
+            # 若存在多个，可考虑遍历或业务规则指定；此处选择集合中的第一个元素
+            chosen = next(iter(demand_targets))
+            end_point = next((loc for loc in locations if loc['name'] == chosen), None)
+            if not end_point:
+                logger.error(f"未能从DB定位目的地: {chosen}，跳过未分配机器狗")
+                continue
             
             # 使用A*算法规划机器狗路径
             try:
@@ -2320,7 +2329,7 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
                 "box_details": dog_box_details
             })
     
-    # 为无人机生成路径和基础信息
+    # 为无人机生成路径和基础信息（仅当明确目标可确定时，否则跳过）
     for uav in from_end_items_uavs:
         device_id = uav.get('id')
         car_type = uav.get('type')
@@ -2329,11 +2338,19 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
         # 检查该设备是否已被使用于急需物资运输
         if not any(u.get("uav_id") == device_id for u in uav_transport_plan):
             # 获取起点和终点信息以生成路径
-            start_idx = next((i for i, loc in enumerate(locations) if loc['name'] == location), 0)
-            end_idx = next((i for i, loc in enumerate(locations) if '营' in loc['name']), 1)  # 默认送到第一个营地
-            
-            start_point = locations[start_idx] if start_idx < len(locations) else locations[0]
-            end_point = locations[end_idx] if end_idx < len(locations) else locations[1]
+            start_point = next((loc for loc in locations if loc['name'] == location), None)
+            if not start_point:
+                logger.error(f"未能从DB定位无人机起点: {location}，跳过")
+                continue
+            demand_targets = {it.get('guaranteeObject') for it in material_info if it.get('guaranteeObject')}
+            if not demand_targets:
+                logger.error("未找到任何明确的目的地(guaranteeObject)，跳过未分配无人机")
+                continue
+            chosen = next(iter(demand_targets))
+            end_point = next((loc for loc in locations if loc['name'] == chosen), None)
+            if not end_point:
+                logger.error(f"未能从DB定位目的地: {chosen}，跳过未分配无人机")
+                continue
             
             # 使用A*算法规划无人机路径
             try:
@@ -2539,10 +2556,10 @@ def generate_vehicle_allocation(material_info):
     - 以D结尾的为保障队，以Q结尾的为保障群，可为需补充物资的地点补充
     - 保障群可以给保障队补充，保障队不能为保障群补充
     """
-    # 可以被补充物资的地点
-    supply_targets = ['火力打击队', '地面突击1队', '侦察打击队']
-    
-    # 可以提供支援的地点（保障队和保障群）
+    # 可以被补充物资的地点：DB troops(flag=1)
+    target_names = [loc['name'] for loc in locations if loc['name'] != '支援保障队']
+    supply_targets = target_names
+    # 可以提供支援的地点（固定来源）
     support_locations = ['支援保障队']
     
     # 获取需要补充物资的地点列表
@@ -2639,14 +2656,22 @@ def run_single_plan_automatic(got_box_dic, got_car_dic, material_info, kk1):
         """
         依次得出每辆车的装载方案
         """
-        # 获取支持位置的所有车辆信息
-        support_vehicles = vehicle_id_mapping[support_location]
+        # 获取支援地点所有车辆信息（从DB）
+        try:
+            support_troop = _repo.get_troop_by_name_flag(support_location, 0)
+            cars_pool = _repo.get_equipment_cars_by_troops_id(support_troop.id)
+            support_vehicles = {c.car_code: (1 if c.type == 1 else 200) for c in cars_pool}
+        except Exception as e:
+            logger.error(f"查询支援地点车辆失败: {e}")
+            support_vehicles = {}
         for car_type, car_num in got_car_list:
             # 获取当前车型的所有可用车辆ID
             available_vehicles = [vid for vid, ctype in support_vehicles.items() if ctype == car_type]
             while car_num > 0 and len(available_vehicles) > 0 and sum(got_box_list) > 0:
                 # 获取具体的车辆编号并移除
                 vehicle_id = available_vehicles.pop(0)
+                if vehicle_id in support_vehicles:
+                    del support_vehicles[vehicle_id]
                 # 更新已使用车辆计数
                 container_index = vehicle_type_to_index.get(car_type, car_type)
                 used_car_list[container_index] += 1
@@ -2779,9 +2804,9 @@ async def main(request: RequestBody):
         elif not isinstance(custom_devices, dict):
             custom_devices = {}
         
-        # 使用classify_devices处理设备分类，整合硬编码映射和自定义设备
+        # 使用classify_devices处理设备分类（DB + custom_devices）
         try:
-            traditional_vehicles, uav_list, robot_dogs = classify_devices(end_items, custom_devices, vehicle_id_mapping)
+            traditional_vehicles, uav_list, robot_dogs = classify_devices(end_items, custom_devices, {})
             print(f"\n设备分类结果:")
             print(f"  传统车辆: {[d['id'] for d in traditional_vehicles]}")
             print(f"  无人机: {[d['id'] for d in uav_list]}")
@@ -2929,7 +2954,7 @@ async def main(request: RequestBody):
         cars_plan_to_use = request.end_items  # 计划使用的设备编号列表
         
         # 设备分类
-        traditional_vehicles, uav_list, robot_dogs = classify_devices(cars_plan_to_use, {}, vehicle_id_mapping)
+        traditional_vehicles, uav_list, robot_dogs = classify_devices(cars_plan_to_use, {}, {})
         
         # 1. 计算物资总需求体积
         total_volume_needed = 0
