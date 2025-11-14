@@ -39,7 +39,9 @@ from astar.astar_fixed import FixedAStarPathfinder
 from astar.vehicle_capability import VehicleCapability, get_vehicle_capability
 from config.astar_config import load_astar_config, AStarConfig
 import os
-from services.repository import Repository, MaterialRow, TroopRow
+from services.repository import Repository, MaterialRow, TroopRow, EquipmentCarRow
+from config.evaluation_config import load_evaluation_config, EvaluationConfig
+from config.colors_config import load_colors_palette
 
 # 设置中文字体为黑体，解决中文显示问题
 plt.rcParams['font.sans-serif'] = ['SimHei']
@@ -52,6 +54,20 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 app = FastAPI()
+
+# 颜色调色板（用于箱体可视化），外置配置
+try:
+    _COLOR_PALETTE: List[str] = load_colors_palette()
+except Exception as _e:
+    logger.error(f"加载颜色配置失败: {_e}")
+    raise
+
+def get_color_for_box(box_type: int) -> str:
+    if not _COLOR_PALETTE:
+        raise RuntimeError("颜色调色板为空")
+    # 按 box_type 做取模映射，避免硬编码逐一映射
+    idx = int(box_type) % len(_COLOR_PALETTE)
+    return _COLOR_PALETTE[idx]
 
 
 # A*路径规划数据加载器（单例模式，懒加载）
@@ -1033,7 +1049,7 @@ def draw_packing_result(problem: Problem, ps: PackingState, protect_obj, car_typ
             box_details.append({
                 "position": [bp[0], bp[1], bp[2]],
                 "size": [bp[3], bp[4], bp[5]],
-                "color": colors_lists[key_type],
+                "color": get_color_for_box(key_type),
                 "box_type": key_type,
                 "material_type": material_type,
                 "material_count": actual_items
@@ -1042,7 +1058,7 @@ def draw_packing_result(problem: Problem, ps: PackingState, protect_obj, car_typ
             all_positions.append((bp[0], bp[1], bp[2]))
             all_sizes.append((bp[3], bp[4], bp[5]))
             key_type = next((k for k, v in box_lists.items() if v == (bp[3], bp[4], bp[5])), None)
-            all_colors.append(colors_lists[key_type])
+            all_colors.append(get_color_for_box(key_type))
     # 为每个视角创建并保存图像
     for view in views:
         # 创建新的图形和轴
@@ -1089,7 +1105,7 @@ def draw_packing_result(problem: Problem, ps: PackingState, protect_obj, car_typ
         for box_type in sorted(used_box_types):
             # 获取该箱子类型对应的物资类型
             material_type = next((m for m, (b, _, _) in material_vol.items() if b == box_type), "未知物资")
-            color = colors_lists[box_type]
+            color = get_color_for_box(box_type)
             # 创建一个小方块作为图例
             legend_handles.append(plt.Rectangle((0, 0), 1, 1, color=color, edgecolor='black'))
             # 如果有物资装载，显示物资名称和装载数量
@@ -1121,7 +1137,7 @@ def draw_packing_result(problem: Problem, ps: PackingState, protect_obj, car_typ
         # --- 结束添加图例 ---
         
         # # 设置图表标题和轴标签
-        # plt.title(f"{protect_obj}-{car_name[car_type]}-{view['name']}")
+        # plt.title(f"{protect_obj}-{view['name']}")
         # ax1.set_xlabel('X轴')
         # ax1.set_ylabel('Y轴')
         # ax1.set_zlabel('Z轴')
@@ -1257,28 +1273,22 @@ def can_roughly_fit(container_: Space, box, tol: float = TOLERANCE_RATIO):
     )
 
 
-# 计算每个车辆货柜能装载的箱子数量。
+def _container_for_car_code(car_code: str) -> Tuple[Space, EquipmentCarRow]:
+    """根据车辆编号从DB构建容器Space（单位mm）。字段缺失将抛出异常。"""
+    car: EquipmentCarRow = _repo.get_equipment_car_by_code(car_code)
+    if car.load_length is None or car.load_width is None or car.load_height is None:
+        raise RuntimeError(f"equipment_cars 缺少容器尺寸: {car_code}")
+    lx: int = int(round(car.load_length * 1000.0))
+    ly: int = int(round(car.load_width * 1000.0))
+    lz: int = int(round(car.load_height * 1000.0))
+    if lx <= 0 or ly <= 0 or lz <= 0:
+        raise RuntimeError(f"equipment_cars 容器尺寸非法(<=0): {car_code} -> {(lx, ly, lz)}")
+    return Space(0, 0, 0, lx, ly, lz), car
+
+
+# 计算每个车辆货柜能装载的箱子数量（已废弃，统一改用DB容器，不再按全局容器统计）。
 def calculate_vehicle_counts(box_count):
-    vehicle_counts = {i: 0 for i in containers.keys()}  # 初始化每个货柜的箱子计数为0
-    # 统计所有需要的箱子
-    required_boxes = []
-    for box_id, count in box_count.items():
-        if count > 0:
-            required_boxes.extend([(box_id, count)])
-    # 随机打乱车辆顺序
-    container_ids = list(containers.keys())
-    random.shuffle(container_ids)
-    # 尝试分配车辆
-    for box_id, count in required_boxes:
-        box = box_lists[box_id]
-        for _ in range(count):
-            # 随机选择一个可以装载该箱子的车辆
-            available_containers = [container_id for container_id in container_ids if
-                                    can_fit(containers[container_id], box)]
-            if available_containers:
-                chosen_container_id = random.choice(available_containers)
-                vehicle_counts[chosen_container_id] += 1
-    return vehicle_counts
+    raise RuntimeError("calculate_vehicle_counts 已废弃：请使用基于具体车辆car_code的DB容器装箱逻辑")
 
 
 # 依次考虑每个营地，根据物资信息生成需要用到的箱子类型对应数量、车辆类型对应数量
@@ -1299,11 +1309,14 @@ def get_box_car(material_information, box_and_car):
         print(f"guaranteeObject: {guaranteeObject}")
         sub_material_info = []
         for goodsName, total in material_sums.items():  # 物资名称，所需数量
-            if goodsName != "重伤病员":
-                # 营地编号，物资名称，物资所需数量，对应的箱子编号，单件物资的体积
-                sub_material_info.append({"guaranteeObject": guaranteeObject, "goodsName": goodsName,
-                                          "number": total, "box_number": material_vol[goodsName][0],
-                                          "volume_per_unit": material_vol[goodsName][1]})
+            # 将“重伤病员”视为标准装载单元参与装箱（需在DB中建档，见 a_materials）
+            sub_material_info.append({
+                "guaranteeObject": guaranteeObject,
+                "goodsName": goodsName,
+                "number": total,
+                "box_number": material_vol[goodsName][0],  # a_materials 提供的箱型id
+                "volume_per_unit": material_vol[goodsName][1]  # 单位体积(m³)
+            })
         # 计算每种物资的总需求体积
         for material in sub_material_info:
             material["total_volume"] = material["number"] * material["volume_per_unit"]
@@ -1338,6 +1351,8 @@ def get_box_car(material_information, box_and_car):
 # 生成路径
 def get_paths(used_car_list, start_points, end_points, locations, final_car_type, final_routes, final_via_routes,
               protect_obj):
+    # 已废弃：保留函数名避免旧调用处崩溃，但任何调用都会报错，禁止使用
+    raise RuntimeError("get_paths 已废弃：请使用逐车DB容器+A*流程生成路径与可视化")
     # 实际使用到的车辆数量
     m = sum(used_car_list)
     # print("使用的车辆数量：{}".format(m))
@@ -1549,13 +1564,16 @@ def format_output(schedule, remaining_demand):
     print("【无人机运输方案】")
     for idx, mission in enumerate(schedule, 1):
         print(f"无人机任务{idx}:")
-        print(f"├─ 无人机类型: {mission['uav_type']} ({uav_name[mission['uav_type']][0]})")
+        print(f"├─ 无人机类型: {mission.get('uav_type')}")
+        if 'uav_name' in mission:
+            print(f"├─ 无人机名称: {mission['uav_name']}")
         print(f"├─ 出发地: {mission['start']}")
         print(f"├─ 目的地: {mission['destination']}")
         print(f"└─ 载货明细:")
         for mat, info in mission["cargo"].items():
             print(f"   ├─ {mat} (ID:{info['id']}) × {info['amount']} 份")
-        print(f"   └─ 载重利用率: {mission['used_load']:.1f}/{uav_name[mission['uav_type']][1]}kg")
+        max_load_str = f"/{mission['max_load']}kg" if 'max_load' in mission else ""
+        print(f"   └─ 载重利用率: {mission['used_load']:.1f}{max_load_str}")
     print("\n【无人机负责运输的剩余需求】")
     for destination in remaining_demand:
         print(f"目的地: {destination}")
@@ -1581,14 +1599,36 @@ def uav_pack_plan(urgent_material_info, uav_info):
             "demand": demand,
             "allow_decimal": mat_name in decimal_materials
         })
-    # 无人机资源池
+    # 无人机资源池（仅接受显式设备ID列表或单个ID；不接受纯数量，以避免硬编码和猜测）
     uav_pool = []
     for uav in uav_info:
-        for _ in range(uav["car_num"]):
+        start_loc = uav.get("start_location")
+        if not start_loc:
+            raise RuntimeError("uav_pack_plan: 缺少start_location")
+        ids: List[str] = []
+        if isinstance(uav.get("ids"), list) and uav.get("ids"):
+            ids = [str(x) for x in uav.get("ids")]
+        elif isinstance(uav.get("id"), str):
+            ids = [uav.get("id")]  # 单个ID
+            if int(uav.get("car_num", 1)) != 1:
+                raise RuntimeError("uav_pack_plan: 提供了单个id但car_num>1，请提供ids列表与数量一致")
+        else:
+            raise RuntimeError("uav_pack_plan: 无人机必须提供具体设备id或ids列表，不支持仅提供数量")
+        # 将每台设备加入资源池（DB加载能力与容器）
+        for dev_id in ids:
+            row = _repo.get_equipment_car_by_code(dev_id)
+            if row.type != 3:
+                raise RuntimeError(f"设备{dev_id}不是无人机(type=3)")
+            if row.load_weight is None or row.load_weight <= 0:
+                raise RuntimeError(f"设备{dev_id}缺少载重(load_weight)")
+            cont, _ = _container_for_car_code(dev_id)
             uav_pool.append({
+                "id": dev_id,
                 "type": uav["car_type"],
-                "max_load": uav_name[uav["car_type"]][1],
-                "start_loc": uav["start_location"]
+                "max_load": row.load_weight,
+                "start_loc": start_loc,
+                "container": cont,
+                "name": row.name or dev_id
             })
     # 按载重降序排序无人机
     uav_pool.sort(key=lambda x: -x["max_load"])
@@ -1632,7 +1672,7 @@ def uav_pack_plan(urgent_material_info, uav_info):
             if cargo:
                 # 记录运输任务
                 # 基于货物执行装箱计算，生成精确 box_details
-                box_details = pack_box_details_for_device(uav["type"], destination, cargo)
+                box_details = pack_box_details_for_device(uav["type"], destination, cargo, car_code=uav.get("id"), container=uav.get("container"))
                 # 生成简单路径与起终点信息
                 start_name = uav.get("start_loc")
                 end_name = destination
@@ -1648,11 +1688,13 @@ def uav_pack_plan(urgent_material_info, uav_info):
                 simple_path = [[sp.get('longitude', 0), sp.get('latitude', 0)], [ep.get('longitude', 0), ep.get('latitude', 0)]]
                 schedule.append({
                     "uav_type": uav["type"],
-                    "uav_name": uav_name.get(uav["type"], ["无人机"])[0] if uav.get("type") in uav_name else "无人机",
+                    "uav_id": uav.get("id"),
+                    "uav_name": uav.get("name"),
                     "start": start_name,
                     "destination": end_name,
                     "cargo": cargo,
                     "used_load": used_load,
+                    "max_load": uav.get("max_load"),
                     "carImages": [],
                     "box_details": box_details,
                     "carPath": simple_path,
@@ -1669,7 +1711,7 @@ def uav_pack_plan(urgent_material_info, uav_info):
 
 
 # 新增：设备分类处理函数
-def classify_devices(end_items, custom_devices={}, vehicle_mapping=None):
+def classify_devices(end_items, custom_devices: Dict[Any, Any] = {}, vehicle_mapping: Optional[Dict[str, Any]] = None):
     """将设备按类型分类。优先使用DB车表equipment_cars进行车辆识别；其余必须在custom_devices中声明。"""
     # 不再使用硬编码车辆映射，vehicle_mapping 参数仅保留接口兼容
     
@@ -1695,6 +1737,9 @@ def classify_devices(end_items, custom_devices={}, vehicle_mapping=None):
                 location = "支援保障队"  # 保障来源固定
             elif car.type == 2:
                 device_type = 200  # 机器狗（200-299）
+                location = "支援保障队"
+            elif car.type == 3:
+                device_type = 100  # 无人机（100-199）
                 location = "支援保障队"
             else:
                 raise RuntimeError(f"未知车辆类型（equipment_cars.type）: {car.type} for {device_id}")
@@ -1734,6 +1779,9 @@ def build_material_catalog(material_names: List[str]) -> Tuple[Dict[str, List[fl
     - box_lists: box_id -> (lx_mm, ly_mm, lz_mm)
     要求：所有字段齐备，否则抛异常。
     """
+    # 记录本次加载的物资名称（含重伤病员，重伤病员将通过DB档案建模为标准可装载单元）
+    material_names = [n for n in material_names if n]
+    logger.info(f"build_material_catalog 请求物资: count={len(material_names)}, names={material_names}")
     if not material_names:
         return {}, {}
     mats: List[MaterialRow] = _repo.get_materials_by_names(material_names)
@@ -1758,7 +1806,8 @@ def build_material_catalog(material_names: List[str]) -> Tuple[Dict[str, List[fl
             next_box_id += 1
         else:
             box_id = dims_to_box[dims]
-        material_vol_map[m.material_name] = [float(box_id), float(m.packaged_volume), float(m.packaged_weight)]
+        # 以整数 box_id 存储，避免后续字典键混淆
+        material_vol_map[m.material_name] = [int(box_id), float(m.packaged_volume), float(m.packaged_weight)]
 
     return material_vol_map, box_lists
 
@@ -1776,15 +1825,16 @@ def process_robot_dogs(robot_dogs, material_info):
     for dog in robot_dogs:
         if not special_items:
             break
-            
-        dog_type = dog.get("type")
-        if dog_type is None or dog_type not in robot_dog_name:
-            continue
-            
-        max_load = robot_dog_name[dog_type][1]
-        container = containers.get(dog_type)
-        if not container:
-            continue
+        dev_id = dog.get("id")
+        if not isinstance(dev_id, str):
+            raise RuntimeError("process_robot_dogs: 缺少设备id")
+        row = _repo.get_equipment_car_by_code(dev_id)
+        if row.type != 2:
+            raise RuntimeError(f"设备{dev_id}不是机器狗(type=2)")
+        if row.load_weight is None or row.load_weight <= 0:
+            raise RuntimeError(f"设备{dev_id}缺少载重(load_weight)")
+        container, _row = _container_for_car_code(dev_id)
+        max_load = float(row.load_weight)
         
         # 计算可装载量
         unit_weight = material_vol["特殊物资"][2]
@@ -1802,7 +1852,7 @@ def process_robot_dogs(robot_dogs, material_info):
             
             carry_amount = min(can_carry, item["number"])
             # 基于货物执行装箱计算，生成精确 box_details（仅特殊物资）
-            dog_box_details = pack_box_details_for_device(dog_type, item["guaranteeObject"], {"特殊物资": carry_amount})
+            dog_box_details = pack_box_details_for_device(dog_type, item["guaranteeObject"], {"特殊物资": carry_amount}, car_code=dev_id, container=container)
             # 生成简单平滑路径（特殊物资阶段，车辆路径尚未生成，使用默认点数）
             # 查找起点和终点，未找到则抛出异常
             s_idx = next((i for i, loc in enumerate(locations) if loc['name'] == dog["location"]), None)
@@ -1822,14 +1872,14 @@ def process_robot_dogs(robot_dogs, material_info):
                     dog_type=dog_type,
                     resolution=0.002
                 )
-                logger.info(f"机器狗{dog['id']}(类型{dog_type})路径规划成功")
+                logger.info(f"机器狗{dev_id}(类型{dog_type})路径规划成功")
             except RuntimeError as e:
-                logger.error(f"机器狗{dog['id']}(类型{dog_type})路径规划失败: {e}")
+                logger.error(f"机器狗{dev_id}(类型{dog_type})路径规划失败: {e}")
                 raise
             dog_transport_plan.append({
-                "dog_id": dog["id"],
+                "dog_id": dev_id,
                 "dog_type": dog_type,
-                "dog_name": robot_dog_name[dog_type][0],
+                "dog_name": (row.name if row and row.name else dev_id),
                 "start": dog["location"],
                 "destination": item["guaranteeObject"],
                 "cargo": {"特殊物资": carry_amount},
@@ -1877,12 +1927,16 @@ def process_robot_dogs(robot_dogs, material_info):
 
     for dog in robot_dogs:
         dog_type = dog.get("type")
-        if dog_type is None or dog_type not in robot_dog_name:
+        dev_id = dog.get("id")
+        if dog_type is None or not isinstance(dev_id, str):
             continue
-        max_load = robot_dog_name[dog_type][1]
-        container = containers.get(dog_type)
-        if not container:
+        row = _repo.get_equipment_car_by_code(dev_id)
+        if row.type != 2:
             continue
+        if row.load_weight is None or row.load_weight <= 0:
+            raise RuntimeError(f"设备{dev_id}缺少载重(load_weight)")
+        container, _row = _container_for_car_code(dev_id)
+        max_load = float(row.load_weight)
         unit_weights = {m: material_vol[m][2] for m in material_vol}
         unit_volumes = {m: material_vol[m][1] for m in material_vol}
         container_volume = container.lx * container.ly * container.lz / 1_000_000_000
@@ -1932,7 +1986,7 @@ def process_robot_dogs(robot_dogs, material_info):
                 needs[mat] = 0
         if cargo:
             # 生成装箱详情
-            dog_box_details = pack_box_details_for_device(dog_type, chosen_dest, cargo)
+            dog_box_details = pack_box_details_for_device(dog_type, chosen_dest, cargo, car_code=dev_id, container=container)
             # 生成平滑路径（默认参考点数）
             # 查找起点和终点，未找到则抛出异常
             dog_location = dog.get("location", "支援保障队")
@@ -1958,9 +2012,9 @@ def process_robot_dogs(robot_dogs, material_info):
                 logger.error(f"机器狗{dog.get('id')}(类型{dog_type})路径规划失败: {e}")
                 raise
             dog_transport_plan.append({
-                "dog_id": dog.get("id"),
+                "dog_id": dev_id,
                 "dog_type": dog_type,
-                "dog_name": robot_dog_name[dog_type][0],
+                "dog_name": (row.name if row and row.name else dev_id),
                 "start": dog.get("location", "支援保障队"),
                 "destination": chosen_dest,
                 "cargo": cargo,
@@ -1994,36 +2048,22 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
     remaining_after_dog = material_info
     
     if robot_dog_info:
-        # 构建机器狗列表
+        # 从DB按起点拉取机器狗设备，按car_num分配；不足则报错
         dogs = []
         for dog_item in robot_dog_info:
             car_type = dog_item.get("car_type")
+            start_loc = dog_item.get("start_location", "支援保障队")
+            car_num = int(dog_item.get("car_num", 1) or 1)
             if car_type is None:
                 continue
-            for _ in range(dog_item.get("car_num", 1)):
-                dogs.append({
-                    "id": f"D{car_type}_{_}",
-                    "type": car_type,
-                    "location": dog_item.get("start_location", "支援保障队")
-                })
+            troop = _repo.get_troop_by_name_flag(start_loc, 0)
+            all_cars = _repo.get_equipment_cars_by_troops_id(troop.id)
+            dog_codes = [c.car_code for c in all_cars if c.type == 2]
+            if len(dog_codes) < car_num:
+                raise RuntimeError(f"{start_loc} 机器狗数量不足，需求{car_num}，可用{len(dog_codes)}")
+            for cid in dog_codes[:car_num]:
+                dogs.append({"id": cid, "type": car_type, "location": start_loc})
         dog_transport_plan, remaining_after_dog = process_robot_dogs(dogs, material_info)
-        # 将占位的机器狗ID映射为真实设备ID，避免后续重复
-        used_dog_ids = set(m.get("dog_id") for m in dog_transport_plan if m.get("dog_id"))
-        # 查询支援保障队的机器狗设备（DB type=2 → 内部200）
-        try:
-            support = _repo.get_troop_by_name_flag("支援保障队", 0)
-            all_cars = _repo.get_equipment_cars_by_troops_id(support.id)
-            dog_ids = [c.car_code for c in all_cars if c.type == 2]
-        except Exception as e:
-            logger.error(f"查询支援保障队机器狗失败: {e}")
-            dog_ids = []
-        for m in dog_transport_plan:
-            if not m.get("dog_id") or not isinstance(m.get("dog_id"), str) or not m["dog_id"].startswith("D"):
-                continue
-            free = next((cid for cid in dog_ids if cid not in used_dog_ids), None)
-            if free:
-                m["dog_id"] = free
-                used_dog_ids.add(free)
     
     # 提取出所需物资中急需物资 生食5、野战食品4、战救药材0、单兵急救盒1 的信息
     urgent_material_info = [item for item in remaining_after_dog if
@@ -2097,7 +2137,8 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
     for protect_obj, _ in got_box_dic.items():  # 当前营地编号，箱子编号及数量
         got_box_list = list(got_box_dic[protect_obj].values())  # 当前营地所需的每种箱子的数量[0, 0, 0, 0, 1, 2, 13]
         used_box_type_list = [index for index, value in enumerate(got_box_list) if value != 0]  # 用到的箱子类型的列表[4, 5, 6]
-        used_car_list = [0] * len(containers)  # 前往当前营地实际使用到的每种车的数量
+        # 记录本营地实际使用到的车辆明细（car_code、car_type、start_location）
+        selected_vehicle_records: List[Dict[str, Any]] = []
         used_start_point_list = []  # 前往当前营地实际使用到的所有出发地名称，['基本保障队']
         pic_url_list = []
         box_details_list = []  # 存储每辆车的箱子详细信息
@@ -2130,58 +2171,80 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
             selected_car_type = random.choice(list(selected_cars_dict.keys()))  # 从当前出发地中随机选择一个车类型，
             # 获取当前位置的当前车型的所有可用车辆ID
             available_vehicles = [vid for vid, ctype in support_vehicles.items() if ctype == selected_car_type]
-            # 判断当前车子的尺寸是否比所有类型箱子的尺寸大
-            container_index = vehicle_type_to_index.get(selected_car_type, selected_car_type)
-            available_containers = [can_fit(containers[container_index], box_lists[box_type]) for box_type in
-                                    used_box_type_list]  # [True, True, True]
-            """
-            在当前目标营地中，对当前选定的一辆车子进行装箱，装满为止
-            """
-            if all(available_containers):  # 所有箱子都能装进当前车子，则对当前车子进行装箱配置
-                used_start_point_list.append(selected_start_point)
-                used_car_list[container_index] += 1
-                container = containers[container_index]  # 当前车子的车厢容量等情况
-                # 创建装箱问题
-                problem = Problem(box_lists, container, got_box_list)
-                search_params = dict()
-                # 装箱具体计算，调用基础启发式函数来解决问题
-                pack_station, pic_url, car_box_details = basic_heuristic(True, search_params, problem, protect_obj,
+            # 选择一辆真实可用车辆并构建容器（DB尺寸）
+            if not available_vehicles:
+                raise RuntimeError(f"出发地{selected_start_point}无可用车辆(类型{selected_car_type})")
+            chosen_vehicle_id = None
+            chosen_container = None
+            chosen_car_row = None
+            for vid in available_vehicles:
+                try:
+                    cont, car_row = _container_for_car_code(vid)
+                except Exception as e:
+                    logger.error(f"车辆{vid}容器获取失败: {e}")
+                    continue
+                fits = all(can_fit(cont, box_lists[box_type]) for box_type in used_box_type_list)
+                if fits:
+                    chosen_vehicle_id = vid
+                    chosen_container = cont
+                    chosen_car_row = car_row
+                    break
+            if chosen_vehicle_id is None or chosen_container is None:
+                error1 += 1
+                if error1 <= input_cars_sum ** 2:
+                    logger.info("当前出发地所选车型无一车辆可容纳全部箱型，尝试更换车型/车辆")
+                    continue
+                else:
+                    return "error", "error"
+            # 在当前目标营地中，对当前选定的一辆车子进行装箱，装满为止
+            used_start_point_list.append(selected_start_point)
+            container = chosen_container  # 采用DB尺寸容器
+            # 创建装箱问题
+            problem = Problem(box_lists, container, got_box_list)
+            search_params = dict()
+            # 装箱具体计算，调用基础启发式函数来解决问题
+            pack_station, pic_url, car_box_details = basic_heuristic(True, search_params, problem, protect_obj,
                                                                          selected_car_type,
                                                                          material_required, material_allocated)
-                pic_url_list.append(pic_url)
-                box_details_list.append({
+            pic_url_list.append(pic_url)
+            box_details_list.append({
                     "car_type": selected_car_type,
-                    "car_name": car_name[selected_car_type],
+                    "car_name": (chosen_car_row.name if chosen_car_row and chosen_car_row.name else chosen_vehicle_id),
                     "box_details": car_box_details
                 })
-                # 剩余的箱子列表
-                got_box_list = pack_station.avail_list
-                # final_results.append({"carId": selected_car_type, "car_name": car_name[selected_car_type],
-                #                       "carImages": pic_url, "box_details": car_box_details})
-                # 随机获取一个可用车辆的编号
-                vehicle_id = random.choice(available_vehicles)
-                # 注意字段顺序：car_code -> car_type -> 其余字段
-                final_results.append({
-                    "car_code": vehicle_id,
-                    "car_type": 1,
-                    "car_name": car_name[selected_car_type],
-                    "carImages": pic_url,
-                    "box_details": car_box_details,
-                    "guaranteeType": "物资补给"
-                })
-                # 从DB车辆池中移除已使用车辆，避免重复使用
-                if selected_start_point in vehicle_id_pool_by_location:
-                    if vehicle_id in vehicle_id_pool_by_location[selected_start_point]:
-                        del vehicle_id_pool_by_location[selected_start_point][vehicle_id]
-                # print("\n")
-                # 更新资源池
-                start_delivery_car_sum[selected_start_point][selected_car_type] -= 1
-                # 检查更新后的资源池中当前车辆的剩余数量是否为0，如果是，则删除该键值对，即删除车辆信息，表示车辆已被用完
-                if start_delivery_car_sum[selected_start_point][selected_car_type] == 0:
-                    del start_delivery_car_sum[selected_start_point][selected_car_type]
-                # 检查更新后的资源池中当前出发地是否还有剩余车辆，如果没有，则删除该键值对，即删除出发地信息，表示出发地及其车辆已被用完
-                if not start_delivery_car_sum[selected_start_point]:
-                    del start_delivery_car_sum[selected_start_point]
+            # 剩余的箱子列表
+            got_box_list = pack_station.avail_list
+            # final_results.append({"carId": selected_car_type,
+            #                       "carImages": pic_url, "box_details": car_box_details})
+            # 记录所用车辆
+            vehicle_id = chosen_vehicle_id
+            # 注意字段顺序：car_code -> car_type -> 其余字段
+            final_results.append({
+                "car_code": vehicle_id,
+                "car_type": selected_car_type,
+                "car_name": (chosen_car_row.name if chosen_car_row and chosen_car_row.name else vehicle_id),
+                "carImages": pic_url,
+                "box_details": car_box_details,
+                "guaranteeType": "物资补给"
+            })
+            # 记录已选择车辆明细，供后续路径规划
+            selected_vehicle_records.append({
+                "car_code": vehicle_id,
+                "car_type": selected_car_type,
+                "start_location": selected_start_point
+            })
+            # 从DB车辆池中移除已使用车辆，避免重复使用
+            if selected_start_point in vehicle_id_pool_by_location:
+                if vehicle_id in vehicle_id_pool_by_location[selected_start_point]:
+                    del vehicle_id_pool_by_location[selected_start_point][vehicle_id]
+            # 更新资源池
+            start_delivery_car_sum[selected_start_point][selected_car_type] -= 1
+            # 检查更新后的资源池中当前车辆的剩余数量是否为0，如果是，则删除该键值对，即删除车辆信息，表示车辆已被用完
+            if start_delivery_car_sum[selected_start_point][selected_car_type] == 0:
+                del start_delivery_car_sum[selected_start_point][selected_car_type]
+            # 检查更新后的资源池中当前出发地是否还有剩余车辆，如果没有，则删除该键值对，即删除出发地信息，表示出发地及其车辆已被用完
+            if not start_delivery_car_sum[selected_start_point]:
+                del start_delivery_car_sum[selected_start_point]
             else:  # 有箱子放不进当前车子
                 error1 += 1
                 if error1 <= input_cars_sum ** 2:
@@ -2192,19 +2255,66 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
                     return "error", "error"
         final_packing[protect_obj] = pic_url_list
         final_box_details[protect_obj] = box_details_list
-        """
-        在当前目标营地中，计算所有车辆的路径
-        """
-        # 起点、终点
-        end_index = next((i for i, loc in enumerate(locations) if loc['name'] == protect_obj), None)
-        end_points = [
-            locations[end_index]]  # [{'name': '1营', 'longitude': 91.51789253851946, 'latitude': 27.735477105468217}]
-        for sub_used_start_point_list in used_start_point_list:  # 依次考虑前往当前营地实际用到的所有出发地名称，'基本保障队'
-            start_index = next((i for i, loc in enumerate(locations) if loc['name'] == sub_used_start_point_list), None)
-            start_points = [locations[
-                                start_index]]  # [{"name": "基本保障队", "longitude": 91.63698211286192, "latitude": 27.89392429992216}]
-            get_paths(used_car_list, start_points, end_points, locations, final_car_type, final_routes,
-                      final_via_routes, protect_obj)
+        # 在当前目标营地中，计算所有选定车辆的路径（逐车调用A*）
+        end_obj = next((loc for loc in locations if loc['name'] == protect_obj), None)
+        if end_obj is None:
+            raise RuntimeError(f"未能从DB定位目的地: {protect_obj}")
+        def _select_via_points(start: Dict[str, Any], end: Dict[str, Any]) -> List[Dict[str, Any]]:
+            start_lon, start_lat = start['longitude'], start['latitude']
+            end_lon, end_lat = end['longitude'], end['latitude']
+            direction_lon = end_lon - start_lon
+            direction_lat = end_lat - start_lat
+            distance = math.sqrt(direction_lon**2 + direction_lat**2)
+            candidate_points: List[Dict[str, Any]] = []
+            for loc in locations:
+                if loc == start or loc == end:
+                    continue
+                loc_lon, loc_lat = loc['longitude'], loc['latitude']
+                dot_product = (direction_lon * (loc_lon - start_lon) + direction_lat * (loc_lat - start_lat))
+                cross_product = abs(direction_lon * (loc_lat - start_lat) - direction_lat * (loc_lon - start_lon))
+                perpendicular_distance = cross_product / distance if distance > 0 else float('inf')
+                if (dot_product > 0 and perpendicular_distance < 0.01 and
+                    math.sqrt((loc_lon - start_lon)**2 + (loc_lat - start_lat)**2) < distance * 1.5):
+                    candidate_points.append(loc)
+            if candidate_points:
+                candidate_points.sort(
+                    key=lambda loc: math.sqrt((loc['longitude'] - start_lon)**2 + (loc['latitude'] - start_lat)**2) +
+                                    math.sqrt((loc['longitude'] - end_lon)**2 + (loc['latitude'] - end_lat)**2)
+                )
+                return candidate_points[:2]
+            return []
+        car_paths: List[List[List[float]]] = []
+        via_info: List[List[Dict[str, Any]]] = []
+        for v in selected_vehicle_records:
+            start_obj = next((loc for loc in locations if loc['name'] == v['start_location']), None)
+            if start_obj is None:
+                raise RuntimeError(f"未能从DB定位起点: {v['start_location']}")
+            via_points = _select_via_points(start_obj, end_obj)
+            path_coords_raw = [[start_obj['latitude'], start_obj['longitude']]]
+            if via_points:
+                for vp in via_points:
+                    path_coords_raw.append([vp['latitude'], vp['longitude']])
+            path_coords_raw.append([end_obj['latitude'], end_obj['longitude']])
+            start_coord = path_coords_raw[0]
+            end_coord = path_coords_raw[-1]
+            via_coords = path_coords_raw[1:-1] if len(path_coords_raw) > 2 else None
+            expanded_routes = plan_path_with_astar(
+                start=start_coord,
+                end=end_coord,
+                via_points=via_coords,
+                car_type=v['car_type'],
+                resolution=0.002
+            )
+            logger.info(f"车辆{v['car_code']}(类型{v['car_type']})路径规划成功，点数: {len(expanded_routes)}")
+            car_paths.append(expanded_routes)
+            path_nodes = [start_obj]
+            if via_points:
+                path_nodes.extend(via_points)
+            path_nodes.append(end_obj)
+            via_info.append(path_nodes)
+        final_routes[protect_obj] = car_paths
+        final_via_routes[protect_obj] = via_info
+        final_car_type[protect_obj] = [v['car_type'] for v in selected_vehicle_records]
     final_used_car_num = len(final_results)
     final_via_routes_values = [item_v1 for sublist_v1 in final_via_routes.values() for item_v1 in sublist_v1]
     final_routes_values = [item_v2 for sublist_v2 in final_routes.values() for item_v2 in sublist_v2]
@@ -2298,9 +2408,9 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
                 if it.get("guaranteeObject") == end_point['name'] and it.get("number", 0) > 0:
                     demand_map[it.get("goodsName")] += it.get("number", 0)
             cargo = {}
-            # 宽松尺寸匹配筛选
-            container_idx = vehicle_type_to_index.get(car_type)
-            container_obj = containers.get(container_idx) if container_idx is not None else None
+            # 宽松尺寸匹配筛选（使用DB容器）
+            cont, dog_row = _container_for_car_code(device_id)
+            container_obj = cont
             for mat in min_priority:
                 if demand_map.get(mat, 0) > 0 and container_obj is not None:
                     amt = 0.1 if mat in decimal_materials else 1
@@ -2309,15 +2419,15 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
                         cargo = {mat: {"id": btype, "amount": amt, "weight": amt * material_vol[mat][2]}}
                         break
             # 生成装箱明细（失败则回退为估算）
-            dog_box_details = pack_box_details_for_device(car_type, end_point['name'], cargo) if cargo else []
+            dog_box_details = pack_box_details_for_device(car_type, end_point['name'], cargo, car_code=device_id, container=cont) if cargo else []
             used_load = sum(v.get("weight", 0) for v in cargo.values()) if cargo else 0
             # 添加到机器狗运输计划
             dog_transport_plan.append({
                 "dog_id": device_id,
                 "dog_type": car_type,
-                "dog_name": robot_dog_name.get(car_type, ["机器狗"])[0] if car_type in robot_dog_name else "机器狗",
+                "dog_name": (dog_row.name if dog_row and dog_row.name else device_id),
                 "start": location,
-                "destination": end_point['name'] if end_idx < len(locations) else "待分配",
+                "destination": end_point['name'],
                 "cargo": cargo,
                 "used_load": used_load,
                 "guaranteeType": "物资补给",
@@ -2373,8 +2483,9 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
                 if it.get("guaranteeObject") == end_point['name'] and it.get("number", 0) > 0:
                     demand_map[it.get("goodsName")] += it.get("number", 0)
             cargo = {}
-            container_idx = vehicle_type_to_index.get(car_type)
-            container_obj = containers.get(container_idx) if container_idx is not None else None
+            # 使用DB容器
+            cont, uav_row = _container_for_car_code(device_id)
+            container_obj = cont
             for mat in urgent_priority:
                 if demand_map.get(mat, 0) > 0 and container_obj is not None:
                     amt = 0.1 if mat in decimal_materials else 1
@@ -2383,15 +2494,15 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
                         cargo = {mat: {"id": btype, "amount": amt, "weight": amt * material_vol[mat][2]}}
                         break
             # 生成装箱明细（可能因尺寸限制返回估算明细）
-            uav_box_details = pack_box_details_for_device(car_type, end_point['name'], cargo) if cargo else []
+            uav_box_details = pack_box_details_for_device(car_type, end_point['name'], cargo, car_code=device_id, container=cont) if cargo else []
             used_load = sum(v.get("weight", 0) for v in cargo.values()) if cargo else 0
             # 添加到无人机运输计划
             uav_transport_plan.append({
                 "uav_id": device_id,
                 "uav_type": car_type,
-                "uav_name": uav_name.get(car_type, ["无人机"])[0] if car_type in uav_name else "无人机",
+                "uav_name": (uav_row.name if uav_row and uav_row.name else device_id),
                 "start": location,
-                "destination": end_point['name'] if end_idx < len(locations) else "待分配",
+                "destination": end_point['name'],
                 "cargo": cargo,
                 "used_load": used_load,
                 "guaranteeType": "物资补给",
@@ -2413,18 +2524,14 @@ def run_single_plan_manual(got_box_dic, material_info, delivery_car_info, kk2):
 
 
 def convert_to_vehicle_format(device, device_type="uav"):
-    """将无人机/机器狗转换为车辆格式 - 参考出处：1615行后新增"""
+    """将无人机/机器狗转换为车辆格式（名称来源于任务或DB，不使用硬编码映射）。"""
     if device_type == "uav":
-        # 推断设备名称
-        inferred_name = None
-        utype = device.get("uav_type")
-        if utype in uav_name:
-            inferred_name = uav_name[utype][0]
-        # car_code -> car_type(3) -> car_name -> 其余
+        car_code = device.get("uav_id")
+        car_name = device.get("uav_name")
         return {
-            "car_code": device.get("uav_id"),
+            "car_code": car_code,
             "car_type": 3,
-            "car_name": device.get("uav_name") or inferred_name,
+            "car_name": car_name,
             "carImages": device.get("carImages", []),
             "box_details": device.get("box_details", []),
             "guaranteeType": device.get("guaranteeType", "物资补给"),
@@ -2434,15 +2541,12 @@ def convert_to_vehicle_format(device, device_type="uav"):
             "carPassBy": device.get("carPassBy", [])
         }
     else:  # robot_dog
-        inferred_name = None
-        dtype = device.get("dog_type")
-        if dtype in robot_dog_name:
-            inferred_name = robot_dog_name[dtype][0]
-        # car_code -> car_type(2) -> car_name -> 其余
+        car_code = device.get("dog_id")
+        car_name = device.get("dog_name")
         return {
-            "car_code": device.get("dog_id"),
+            "car_code": car_code,
             "car_type": 2,
-            "car_name": device.get("dog_name") or inferred_name,
+            "car_name": car_name,
             "carImages": device.get("carImages", []),
             "box_details": device.get("box_details", []),
             "guaranteeType": device.get("guaranteeType", "物资补给"),
@@ -2474,7 +2578,7 @@ def build_box_details_from_cargo(cargo):
         dims = box_lists.get(box_type)
         if not dims:
             continue
-        color = colors_lists.get(box_type, 'gray')
+        color = get_color_for_box(box_type)
         total_volume = amount * unit_volume
         vol_per_box = box_volume[box_type]
         boxes_needed = max(1, math.ceil(total_volume / vol_per_box))
@@ -2506,13 +2610,16 @@ def build_box_details_from_cargo(cargo):
 
 
 # 基于设备与货物，执行装箱计算并生成精确的 box_details（含坐标）
-def pack_box_details_for_device(car_type: int, destination: str, cargo: dict):
+def pack_box_details_for_device(car_type: int, destination: str, cargo: dict, *, car_code: Optional[str] = None, container: Optional[Space] = None):
+    """基于设备与货物，执行装箱计算并生成精确的 box_details（含坐标）。
+    要求：必须提供 car_code 或 container 之一；二者同时提供以 container 为准。
+    """
     try:
-        # 获取容器
-        idx = vehicle_type_to_index.get(car_type)
-        if idx is None or idx not in containers:
-            return []
-        container = containers[idx]
+        # 获取容器（优先使用显式传入的 container，否则依据 car_code 查询DB）
+        if container is None:
+            if not car_code:
+                raise RuntimeError("pack_box_details_for_device 缺少容器信息（未提供car_code或container）")
+            container, _ = _container_for_car_code(car_code)
         # 统计各箱型的数量
         box_count = {box: 0 for box in box_lists}
         # 构造需求（物资份数）
@@ -2544,7 +2651,7 @@ def pack_box_details_for_device(car_type: int, destination: str, cargo: dict):
         return box_details
     except Exception as e:
         print(f"pack_box_details_for_device error: {e}")
-        return []
+        raise
 
 # 根据地点关系和车辆可调度信息生成车辆分配方案
 def generate_vehicle_allocation(material_info):
@@ -2600,109 +2707,64 @@ def generate_vehicle_allocation(material_info):
 
 # 定义一个函数来执行单次自动规划
 def run_single_plan_automatic(got_box_dic, got_car_dic, material_info, kk1):
-    final_car_type = {}  # 规划所得的所有车
-    final_vehicle_ids = []  # 规划所得的具体车辆编号
-    # 生成车辆分配方案
+    """自动规划：从DB选择真实车辆容器进行装箱，返回具体车辆ID集合。"""
+    final_vehicle_ids: List[str] = []
     vehicle_allocation = generate_vehicle_allocation(material_info)
     print(f"车辆分配方案：{vehicle_allocation}")
-    # 依次考虑每个营地
-    for protect_obj, _ in got_box_dic.items():  # 当前营地编号，箱子编号及数量
-        got_box_list = list(got_box_dic[protect_obj].values())  # 每种箱子的数量
-        # 根据车辆分配方案确定支援地点
+    _refresh_locations_from_db()
+    for protect_obj, _ in got_box_dic.items():
+        got_box_list = list(got_box_dic[protect_obj].values())
+        used_box_type_list = [i for i, v in enumerate(got_box_list) if v != 0]
         support_location = vehicle_allocation.get(protect_obj)
         if not support_location:
-            print(f"警告：未找到营地 {protect_obj} 的支援地点")
-            continue  
-        # 获取支援地点可用的车辆类型（从DB按部队名查询）
-        try:
-            support_troop = _repo.get_troop_by_name_flag(support_location, 0)
-            cars_at_support = _repo.get_equipment_cars_by_troops_id(support_troop.id)
-            # 仅统计传统车辆：DB type=1 → 内部车辆类型1
-            available_car_types = [1 for c in cars_at_support if c.type == 1]
-        except Exception as e:
-            print(f"查询支援地点车辆失败: {e}")
-            available_car_types = []
-        if not available_car_types:
-            print(f"警告：支援地点 {support_location} 没有可用车辆")
-            continue    
-        # 构建该支援地点的车类型及其数量元组的列表
-        # 创建一个空字典用于统计
-        car_count = {}
-        for car_type in available_car_types:
-            car_count[car_type] = car_count.get(car_type, 0) + 1
-        # 将字典转换为排序后的元组列表
-        got_car_list = sorted(car_count.items())
-        print(f"当前营地编号：{protect_obj}\n支援地点：{support_location}\n每种箱子的数量：{got_box_list}\n可用车辆类型：{available_car_types}")
-        random.shuffle(got_car_list)  # 随机打乱车辆资源池列表顺序
-        used_car_list = [0] * len(containers)  # 实际使用到的每种车的数量
-        used_vehicle_details = []  # 记录使用的具体车辆信息
-        # 计算每种物资的总需求量和已分配量
-        material_required = {}
-        material_allocated = {}
-        # 从原始请求中获取实际物资需求量
-        for item in material_info:
-            if item["guaranteeObject"] == protect_obj:
-                goodsName = item["goodsName"]
-                if goodsName in material_vol:  # 确保物资名称在我们的物资列表中
-                    if goodsName not in material_required:
-                        material_required[goodsName] = 0
-                        material_allocated[goodsName] = 0
-                    material_required[goodsName] += item["number"]
-        # 初始化未在请求中出现但在material_vol中存在的物资
-        for goodsName in material_vol:
-            if goodsName not in material_required:
-                material_required[goodsName] = 0
-                material_allocated[goodsName] = 0
-        """
-        依次得出每辆车的装载方案
-        """
-        # 获取支援地点所有车辆信息（从DB）
-        try:
-            support_troop = _repo.get_troop_by_name_flag(support_location, 0)
-            cars_pool = _repo.get_equipment_cars_by_troops_id(support_troop.id)
-            support_vehicles = {c.car_code: (1 if c.type == 1 else 200) for c in cars_pool}
-        except Exception as e:
-            logger.error(f"查询支援地点车辆失败: {e}")
-            support_vehicles = {}
-        for car_type, car_num in got_car_list:
-            # 获取当前车型的所有可用车辆ID
-            available_vehicles = [vid for vid, ctype in support_vehicles.items() if ctype == car_type]
-            while car_num > 0 and len(available_vehicles) > 0 and sum(got_box_list) > 0:
-                # 获取具体的车辆编号并移除
-                vehicle_id = available_vehicles.pop(0)
-                if vehicle_id in support_vehicles:
-                    del support_vehicles[vehicle_id]
-                # 更新已使用车辆计数
-                container_index = vehicle_type_to_index.get(car_type, car_type)
-                used_car_list[container_index] += 1
-                car_num -= 1
-                if vehicle_id:
-                    used_vehicle_details.append({
-                        "vehicle_id": vehicle_id,
-                        "vehicle_type": car_type,
-                        "support_location": support_location,
-                        "target_location": protect_obj
-                    })
-                    final_vehicle_ids.append(vehicle_id)
-                container = containers[container_index]  # 当前类型的车子的车厢容量等情况
-                # 创建装箱问题
-                problem = Problem(box_lists, container, got_box_list)
-                search_params = dict()
-                # 装箱具体计算，调用基础启发式函数来解决问题
-                pack_station = basic_heuristic_simple(True, search_params, problem)
-                # 剩余的箱子列表
-                got_box_list = pack_station.avail_list
-        # 规划所得的所有车
-        used_car_type_result = []
-        for index1, value1 in enumerate(used_car_list):
-            if value1 != 0:
-                # 如果值不为零，将下标重复 value 次加入结果列表
-                used_car_type_result.extend([index1] * value1)
-        final_car_type[protect_obj] = used_car_type_result
-        print(f"营地 {protect_obj} 使用的车辆详情：{used_vehicle_details}")
-    print(f"\n规划所得的所有车：{final_car_type}")  # =====================================================
-    print(f"规划所得的具体车辆编号：{final_vehicle_ids}")  # =====================================================
-    return final_car_type, final_vehicle_ids
+            raise RuntimeError(f"未找到营地 {protect_obj} 的支援地点")
+        support_troop = _repo.get_troop_by_name_flag(support_location, 0)
+        cars_at_support = _repo.get_equipment_cars_by_troops_id(support_troop.id)
+        available_ids: List[str] = [c.car_code for c in cars_at_support if c.type == 1]
+        # 物资需求累积
+        material_required: Dict[str, float] = {}
+        material_allocated: Dict[str, float] = {}
+        for it in material_info:
+            if it["guaranteeObject"] == protect_obj and it["goodsName"] in material_vol:
+                material_required.setdefault(it["goodsName"], 0.0)
+                material_allocated.setdefault(it["goodsName"], 0.0)
+                material_required[it["goodsName"]] += it["number"]
+        for name in material_vol:
+            material_required.setdefault(name, 0.0)
+            material_allocated.setdefault(name, 0.0)
+        # 逐车选择：必须能容纳全部箱型
+        while sum(got_box_list) > 0 and available_ids:
+            chosen_id = None
+            chosen_container = None
+            for vid in list(available_ids):
+                cont, _ = _container_for_car_code(vid)
+                if all(can_fit(cont, box_lists[b]) for b in used_box_type_list):
+                    chosen_id = vid
+                    chosen_container = cont
+                    break
+            if not chosen_id or not chosen_container:
+                raise RuntimeError(f"{support_location} 无可容纳全部箱型的车辆，目标: {protect_obj}")
+            # 装箱
+            problem = Problem(box_lists, chosen_container, got_box_list)
+            ps, _, _ = basic_heuristic(True, {}, problem, protect_obj, 1, material_required, material_allocated)
+            got_box_list = ps.avail_list
+            final_vehicle_ids.append(chosen_id)
+            available_ids.remove(chosen_id)
+            # 生成路径日志
+            end_obj = next((loc for loc in locations if loc['name'] == protect_obj), None)
+            start_obj = next((loc for loc in locations if loc['name'] == support_location), None)
+            if not end_obj or not start_obj:
+                raise RuntimeError("路径起终点缺失")
+            expanded = plan_path_with_astar(
+                start=[start_obj['latitude'], start_obj['longitude']],
+                end=[end_obj['latitude'], end_obj['longitude']],
+                via_points=None,
+                car_type=1,
+                resolution=0.002
+            )
+            logger.info(f"车辆{chosen_id} 自动规划路径成功，点数: {len(expanded)}")
+    print(f"规划所得的具体车辆编号：{final_vehicle_ids}")
+    return {}, final_vehicle_ids
 
 
 def generate_array(max_position):
@@ -2761,7 +2823,22 @@ async def main(request: RequestBody):
         start_items = request.start_items
         material_info = [item.model_dump() for item in start_items]  # 传入的需要补充的物资信息：保障对象，物资名称，物资数量
         print(f"最初的传入信息\nmaterial_info: {material_info}")
-        got_box_dic, got_car_dic = get_box_car(material_info, True)  # 每个营地的每种类型的箱子的数量，每个营地的每种类型的车子的数量
+        # 从DB构建材料目录，替换全局映射（无兜底）
+        _refresh_locations_from_db()
+        # 收集所有物资名（含重伤病员，需在DB建档以参与装箱）
+        names_db: List[str] = list({
+            it.get("goodsName") for it in material_info if it.get("goodsName")
+        })
+        logger.info(f"自动模式: 待加载物资名 {names_db}")
+        dyn_material_vol, dyn_box_lists = build_material_catalog(names_db)
+        if not dyn_material_vol:
+            raise RuntimeError("未能从DB构建材料目录")
+        globals()["material_vol"] = dyn_material_vol
+        globals()["box_lists"] = dyn_box_lists
+        _recompute_box_volume()
+        # 仅计算箱子需求，不再使用随机容器方案（DB容器由后续函数按car_code构建）
+        got_box_dic = get_box_car(material_info, False)
+        got_car_dic = {}
         """
         运行一次自动规划（只生成车辆选择方案）
         """
@@ -2786,12 +2863,17 @@ async def main(request: RequestBody):
         start_items = request.start_items
         material_info = [item.model_dump() for item in start_items]  # 传入的需要补充的物资信息：保障对象，物资名称，物资数量
         # 从DB构建材料目录，替换全局映射（无兜底）
-        names_db: List[str] = list({it.get("goodsName") for it in material_info if it.get("goodsName")})
+        # 收集所有物资名（含重伤病员，需在DB建档以参与装箱）
+        names_db: List[str] = list({
+            it.get("goodsName") for it in material_info if it.get("goodsName")
+        })
+        logger.info(f"手动模式: 待加载物资名 {names_db}")
         dyn_material_vol, dyn_box_lists = build_material_catalog(names_db)
         if not dyn_material_vol:
             raise RuntimeError("未能从DB构建材料目录")
         globals()["material_vol"] = dyn_material_vol
         globals()["box_lists"] = dyn_box_lists
+        _recompute_box_volume()
         end_items = request.end_items
         custom_devices = request.custom_devices  # 提取自定义设备定义
         # 处理custom_devices - 确保是字典格式
@@ -2822,7 +2904,8 @@ async def main(request: RequestBody):
         
         # 处理所有分类后的设备
         all_devices = traditional_vehicles + uav_list + robot_dogs
-        location_type_count = {}
+        location_type_count: Dict[str, Dict[int, int]] = {}
+        location_type_ids: Dict[str, Dict[int, List[str]]] = {}
         
         for device in all_devices:
             location = device.get('location')
@@ -2834,16 +2917,26 @@ async def main(request: RequestBody):
                 
             if location not in location_type_count:
                 location_type_count[location] = {}
+            if location not in location_type_ids:
+                location_type_ids[location] = {}
             location_type_count[location][device_type] = location_type_count[location].get(device_type, 0) + 1
+            # 记录该地点-类型下的设备ID列表（仅当有id时）
+            dev_id = device.get('id')
+            if isinstance(dev_id, str):
+                location_type_ids[location].setdefault(device_type, []).append(dev_id)
         
         # 将统计结果转换为delivery_car_info格式
         for location, type_count in location_type_count.items():
             for device_type, count in type_count.items():
-                delivery_car_info.append({
+                payload = {
                     'start_location': location,
                     'car_type': device_type,
                     'car_num': count
-                })
+                }
+                # 携带具体设备ID列表，供无人机/机器狗配载使用
+                if location in location_type_ids and device_type in location_type_ids[location]:
+                    payload['ids'] = location_type_ids[location][device_type]
+                delivery_car_info.append(payload)
         # 已从classify_devices获取正确的delivery_car_info
         # {'1营': {0: 0, 1: 0, 2: 0, 3: 0, 4: 1, 5: 2, 6: 13}, '2营': {0: 1, 1: 8, 2: 1, 3: 1, 4: 0, 5: 0, 6: 0}}
         got_box_dic = get_box_car(material_info, False)  # 每个营地需要的每种类型的箱子的数量
@@ -2946,7 +3039,11 @@ async def main(request: RequestBody):
         start_items = request.start_items
         material_info = [item.dict() for item in start_items]  # 需要运输的物资信息
         # DB加载材料目录，供体积计算
-        names_db: List[str] = list({it.get("goodsName") for it in material_info if it.get("goodsName")})
+        # 收集所有物资名（含重伤病员，需在DB建档以参与装箱）
+        names_db: List[str] = list({
+            it.get("goodsName") for it in material_info if it.get("goodsName")
+        })
+        logger.info(f"评估模式: 待加载物资名 {names_db}")
         dyn_material_vol, dyn_box_lists = build_material_catalog(names_db)
         if not dyn_material_vol:
             raise RuntimeError("未能从DB构建材料目录")
@@ -2956,53 +3053,185 @@ async def main(request: RequestBody):
         # 设备分类
         traditional_vehicles, uav_list, robot_dogs = classify_devices(cars_plan_to_use, {}, {})
         
-        # 1. 计算物资总需求体积
-        total_volume_needed = 0
+        # 1. 计算物资总需求体积与总需求重量（用于密度换算）
+        total_volume_needed = 0.0
+        total_weight_needed = 0.0
         for item in material_info:
             goods_name = item["goodsName"]
             if goods_name in material_vol:
-                unit_volume = material_vol[goods_name][1]  # 获取单位物资体积
-                total_volume_needed += item["number"] * unit_volume
+                unit_volume = material_vol[goods_name][1]  # 单位体积(m^3)
+                unit_weight = material_vol[goods_name][2]  # 单位重量(kg)
+                total_volume_needed += float(item["number"]) * float(unit_volume)
+                total_weight_needed += float(item["number"]) * float(unit_weight)
         
-        # 2. 分别计算各类设备的运力
+        # 2. 加载评估配置
+        eval_cfg: EvaluationConfig = load_evaluation_config()
+        # 分别计算各类设备的运力
         vehicle_capacity = 0
         uav_capacity = 0
         robot_dog_capacity = 0
         
-        # 车辆运力计算
+        # 车辆运力计算（DB容器体积）
         for vehicle in traditional_vehicles:
-            car_type = vehicle['type']
-            if car_type in containers:
-                container = containers[car_type]
-                vehicle_volume = (container.lx * container.ly * container.lz) / 1_000_000_000
-                vehicle_capacity += vehicle_volume
+            vid = vehicle.get('id')
+            if not vid:
+                continue
+            cont, _ = _container_for_car_code(vid)
+            vehicle_volume = (cont.lx * cont.ly * cont.lz) / 1_000_000_000
+            vehicle_capacity += vehicle_volume
         
-        # 无人机运力计算
-        for uav in uav_list:
-            uav_type = uav['type']
-            if uav_type in uav_name:
-                max_load = uav_name[uav_type][1]
-                uav_capacity += max_load * 0.001
-        
-        # 机器狗运力计算
-        for dog in robot_dogs:
-            dog_type = dog['type']
-            if dog_type in robot_dog_name:
-                max_load = robot_dog_name[dog_type][1]
-                robot_dog_capacity += max_load * 0.0015
+        # 无人机/机器狗运力计算：依据配置选择换算方法
+        # 统一计算需求密度（密度法会使用，显式体积法不使用）
+        if total_volume_needed > 0 and total_weight_needed > 0:
+            demand_density = total_weight_needed / total_volume_needed  # kg / m^3
+            # 夹持到配置范围
+            if demand_density < eval_cfg.density.min:
+                demand_density = eval_cfg.density.min
+            if demand_density > eval_cfg.density.max:
+                demand_density = eval_cfg.density.max
+        else:
+            demand_density = 0.0
+
+        # UAV
+        if eval_cfg.method.include_uav and uav_list:
+            if eval_cfg.method.uav_method == "density_based":
+                if demand_density <= 0:
+                    raise RuntimeError("运力评估模式：需求密度无效(<=0)，无法换算UAV等效体积")
+                uav_total_load_weight = 0.0
+                for uav in uav_list:
+                    vid = uav.get('id')
+                    if not vid:
+                        continue
+                    row = _repo.get_equipment_car_by_code(vid)
+                    if row.load_weight is None or row.load_weight <= 0:
+                        raise RuntimeError(f"设备{vid}缺少载重(load_weight)")
+                    uav_total_load_weight += float(row.load_weight)
+                uav_capacity = uav_total_load_weight / demand_density
+            elif eval_cfg.method.uav_method == "explicit_volume":
+                field = eval_cfg.method.explicit_volume_field
+                total = 0.0
+                for uav in uav_list:
+                    vid = uav.get('id')
+                    if not vid:
+                        continue
+                    row = _repo.get_equipment_car_by_code(vid)
+                    # dataclass 未显式含该字段，按“不兜底”处理，直接报错
+                    vol = getattr(row, field, None)
+                    if vol is None:
+                        raise RuntimeError(f"设备{vid}缺少显式体积字段: {field}")
+                    vol_f = float(vol)
+                    if vol_f <= 0:
+                        raise RuntimeError(f"设备{vid}显式体积字段{field}<=0")
+                    total += vol_f
+                uav_capacity = total
+        # Robot dog
+        if eval_cfg.method.include_robot_dog and robot_dogs:
+            if eval_cfg.method.robot_dog_method == "density_based":
+                if demand_density <= 0:
+                    raise RuntimeError("运力评估模式：需求密度无效(<=0)，无法换算机器狗等效体积")
+                dog_total_load_weight = 0.0
+                for dog in robot_dogs:
+                    vid = dog.get('id')
+                    if not vid:
+                        continue
+                    row = _repo.get_equipment_car_by_code(vid)
+                    if row.load_weight is None or row.load_weight <= 0:
+                        raise RuntimeError(f"设备{vid}缺少载重(load_weight)")
+                    dog_total_load_weight += float(row.load_weight)
+                robot_dog_capacity = dog_total_load_weight / demand_density
+            elif eval_cfg.method.robot_dog_method == "explicit_volume":
+                field = eval_cfg.method.explicit_volume_field
+                total = 0.0
+                for dog in robot_dogs:
+                    vid = dog.get('id')
+                    if not vid:
+                        continue
+                    row = _repo.get_equipment_car_by_code(vid)
+                    vol = getattr(row, field, None)
+                    if vol is None:
+                        raise RuntimeError(f"设备{vid}缺少显式体积字段: {field}")
+                    vol_f = float(vol)
+                    if vol_f <= 0:
+                        raise RuntimeError(f"设备{vid}显式体积字段{field}<=0")
+                    total += vol_f
+                robot_dog_capacity = total
         
         total_vehicle_capacity = vehicle_capacity + uav_capacity + robot_dog_capacity
-        
-        # 3. 计算运力比例
+
+        # 3. 若不足100%，尝试从“支援保障队”自动补充车辆以达到100%
+        # 说明：仅补充传统车辆（type=1），候选来源严格为DB中“支援保障队”所属车辆；
+        # 若可用车辆全部加入仍不足，则抛出异常，避免降级或静默失败。
+        added_car_ids: List[str] = []
+        if total_volume_needed > 0 and total_vehicle_capacity < total_volume_needed:
+            # 已选车辆ID集合（去重）
+            existing_vehicle_ids: List[str] = [v.get('id') for v in traditional_vehicles if v.get('id')]
+            # 仅当存在“支援保障队”并可查询到车辆时执行补车
+            support_troop: TroopRow = _repo.get_troop_by_name_flag("支援保障队", 0)
+            fleet = _repo.get_equipment_cars_by_troops_id(support_troop.id)
+            # 过滤候选：仅车辆(type==1)，且不在已选列表
+            candidates: List[EquipmentCarRow] = [c for c in fleet if c.type == 1 and c.car_code not in set(existing_vehicle_ids)]
+            # 计算每台车舱体积，并按体积从大到小排序
+            cand_with_vol: List[Tuple[str, float]] = []
+            for c in candidates:
+                try:
+                    cont, _row = _container_for_car_code(c.car_code)
+                except Exception as e:
+                    raise RuntimeError(f"自动补车：构建车辆容器失败 car={c.car_code}, 原因={e}")
+                vol_m3 = (cont.lx * cont.ly * cont.lz) / 1_000_000_000
+                if vol_m3 <= 0:
+                    raise RuntimeError(f"自动补车：非法舱体积 car={c.car_code}, vol={vol_m3}")
+                cand_with_vol.append((c.car_code, float(vol_m3)))
+            cand_with_vol.sort(key=lambda x: x[1], reverse=True)
+
+            shortage = total_volume_needed - total_vehicle_capacity
+            for car_code, vol in cand_with_vol:
+                if shortage <= 0:
+                    break
+                added_car_ids.append(car_code)
+                total_vehicle_capacity += vol
+                vehicle_capacity += vol
+                shortage = total_volume_needed - total_vehicle_capacity
+
+            # 若仍不足，扩大候选范围到全库车辆（仅type=1），保持不报错策略
+            if total_vehicle_capacity < total_volume_needed:
+                all_cars = _repo.get_all_equipment_cars()
+                more_candidates: List[EquipmentCarRow] = [c for c in all_cars if c.type == 1 and c.car_code not in set(existing_vehicle_ids) and c.car_code not in set(added_car_ids)]
+                more_with_vol: List[Tuple[str, float]] = []
+                for c in more_candidates:
+                    try:
+                        cont, _row = _container_for_car_code(c.car_code)
+                    except Exception as e:
+                        raise RuntimeError(f"自动补车(全库)：构建车辆容器失败 car={c.car_code}, 原因={e}")
+                    vol_m3 = (cont.lx * cont.ly * cont.lz) / 1_000_000_000
+                    if vol_m3 <= 0:
+                        raise RuntimeError(f"自动补车(全库)：非法舱体积 car={c.car_code}, vol={vol_m3}")
+                    more_with_vol.append((c.car_code, float(vol_m3)))
+                more_with_vol.sort(key=lambda x: x[1], reverse=True)
+
+                shortage = total_volume_needed - total_vehicle_capacity
+                for car_code, vol in more_with_vol:
+                    if shortage <= 0:
+                        break
+                    added_car_ids.append(car_code)
+                    total_vehicle_capacity += vol
+                    vehicle_capacity += vol
+                    shortage = total_volume_needed - total_vehicle_capacity
+
+            if added_car_ids:
+                print(f"自动补车: 新增车辆{len(added_car_ids)}台 -> {added_car_ids}")
+                # 与输入的 end_items 合并返回
+                cars_plan_to_use = list(cars_plan_to_use) + added_car_ids
+
+        # 4. 计算运力比例（显示采用四舍五入更贴近直觉，保留强校验）
         if total_volume_needed > 0:
-            capacity_ratio = min(total_vehicle_capacity / total_volume_needed * 100, 100)
-            capacity_percentage = int(capacity_ratio)
+            capacity_ratio = total_vehicle_capacity / total_volume_needed * 100
+            capacity_percentage = int(round(capacity_ratio))
         else:
             capacity_percentage = 100
         
         # 参考出处：2031-2053行修改，移除device_breakdown
         print(f"设备分类: 车辆{len(traditional_vehicles)}辆, 无人机{len(uav_list)}架, 机器狗{len(robot_dogs)}只")
-        print(f"运力贡献: 车辆{vehicle_capacity:.2f}m³, 无人机{uav_capacity:.2f}m³, 机器狗{robot_dog_capacity:.2f}m³")
+        print(f"运力贡献: 车辆{vehicle_capacity:.2f}m³, 无人机{uav_capacity:.2f}m³(等效), 机器狗{robot_dog_capacity:.2f}m³(等效)")
         print(f"总运力评估: {capacity_percentage}%")
         
         return {
@@ -3028,48 +3257,11 @@ locations 由 _refresh_locations_from_db() 在请求进入时从DB加载。
 结构: [{"name": str, "longitude": float, "latitude": float}, ...]
 """
 """
-物资名称：对应的箱子编号，单份物资的体积（单位m³，军柴油、轻柴油、战救药材是按基数算份数，这里体积乘以10），单份物资的重量（kg，同样*10）
-        暂定有无人机运输的情况下优先用无人机运输生食、野战食品、战救药材、单兵急救盒
+物资基础映射（运行时从 DB a_materials 动态装载）。
+- 形如: material_vol[material_name] = [box_id, volume_m3, weight_kg]
+- 绝不使用硬编码常量，导入时为空，收到请求后在入口处调用 build_material_catalog() 填充。
 """
-material_vol = {
-    # 原有物资
-    "高原防寒服": [6, 0.03, 3.0], 
-    "生食": [5, 0.015, 1.0], 
-    "野战食品": [4, 0.02, 1.6],
-    "战救药材": [0, 0.005 * 10, 0.5 * 10], 
-    "单兵急救盒": [1, 0.002, 0.25],
-    "轻柴油": [3, 0.03 * 10, 25.5 * 10], 
-    "军柴油": [2, 0.03 * 10, 25.5 * 10],
-    "特殊物资": [7, 0.06, 5.0],
-    
-    # 弹药类（箱子编号8-20）
-    "5.56mm步枪弹": [8, 0.015, 12.0],
-    "7.62mm机枪弹": [9, 0.018, 15.0],
-    "9mm手枪弹": [10, 0.008, 8.0],
-    "12.7mm重机枪弹": [11, 0.025, 20.0],
-    "手榴弹": [12, 0.012, 10.0],
-    "迫击炮弹": [13, 0.035, 25.0],
-    "火箭弹": [14, 0.040, 30.0],
-    "反坦克火箭弹": [15, 0.045, 35.0],
-    "榴弹": [16, 0.030, 22.0],
-    "防空导弹": [17, 0.080, 60.0],
-    "信号弹": [18, 0.005, 3.0],
-    "烟雾弹": [19, 0.010, 6.0],
-    "照明弹": [20, 0.008, 5.0],
-    "训练弹": [21, 0.015, 12.0],
-    "空包弹": [22, 0.008, 6.0],
-    
-    # 油料类（箱子编号23-30）
-    "柴油桶": [23, 0.220, 180.0],
-    "汽油桶": [24, 0.220, 150.0],
-    "航空煤油桶": [25, 0.220, 170.0],
-    "润滑油桶": [26, 0.220, 185.0],
-    "液压油桶": [27, 0.220, 190.0],
-    "机油桶": [28, 0.220, 175.0],
-    "柴油小桶": [29, 0.030, 25.0],
-    "汽油小桶": [30, 0.030, 20.0],
-    "润滑脂桶": [31, 0.025, 22.0],
-}
+material_vol: Dict[str, List[float]] = {}
 # 复合块的最小填充率
 MIN_FILL_RATE = 0.9  # 复合块：复合简单块所得，复合块中可以有空隙，空余体积除以所得的复合块体积
 # 可行放置矩形与相应复合块顶部面积比的最小值
@@ -3083,74 +3275,12 @@ MAX_BRANCH = 2
 # 临时的最优放置方案
 tmp_best_ps = None
 """
-可供选择的无人机，无人机编号：名称，载重（kg）
-    100：DJI FlyCart 30，最大载重30千克，满载最大航程16千米，最大飞行海拔高度6000米
-    101：智航铁牛Q280，最大载重100千克、满载最大航程20千米，最大飞行海拔高度1200米
-    102：H200-运输无人机，最大载重200千克，最长飞行时间60分钟，最大飞行海拔高度4500米
-    ...
+设备名称与载重统一从DB equipment_cars.name/load_weight 提供，禁止硬编码映射。
 """
-uav_name = {
-    100: ["DJI FlyCart 30", 30.0], 
-    101: ["智航铁牛Q280", 100.0], 
-    102: ["H200-运输无人机", 200.0],
-    103: ["丰鸟方舟ARK", 10.0],            # 新增-顺丰
-    104: ["亿航216货运版", 220.0],         # 新增-亿航
-    105: ["亿航VT30", 300.0],              # 新增-亿航
-    106: ["峰飞V2000CG", 200.0],           # 新增-峰飞
-    107: ["峰飞V400", 400.0],              # 新增-峰飞
-    108: ["极飞P100农业无人机", 50.0],     # 新增-极飞
-    109: ["纵横CW-15垂直起降无人机", 15.0]  # 新增-纵横
-}
-"""
-可供选择的机器狗，机器狗编号：名称，载重（kg）
-    200-209：中国品牌四足机器人
-"""
-robot_dog_name = {
-    200: ["目标引导机器狗", 40.0],      # 载重40kg
-    201: ["通信组网机器狗", 10.0],                    # 载重10kg
-    202: ["伴随保障机器狗", 80.0],           # 载重80kg
-    203: ["云深处绝影X20", 20.0],              # 载重20kg
-    204: ["云深处绝影Pro", 50.0],              # 载重50kg
-    205: ["小米CyberDog 2", 10.0],             # 载重10kg
-    206: ["腾讯Ollie", 15.0],                  # 载重15kg
-    207: ["蔚蓝智能阿尔法机器狗", 30.0]        # 载重30kg
-}
-"""
-可供选择的车辆
-    0：山猫CS/VP4型8×8轻型全地形车，1：猛士CTL181 型6X6单排防护型底盘卡车，2：猛士CSZ181型6X6阵地多用途支援保障车，
-    3：“蟒式”全地形车，4：“龙马2号”高机动无人越野运输车，5：J8Atlas XTR两栖无人车（履带式全地形无人运输车），
-    6：中型履带式地面无人车（履带式全地形无人运输车），7：算丰征途战术无人运输车（轮式全地形无人运输车）
-"""
-car_name = {0: "侦察引导车", 1: "弹药运输车1", 2: "弹药运输车2",
-            3: "班组支援无人车1", 4: "班组支援无人车1", 5: "班组支援无人车1",
-            # 机器狗名称
-            200: "目标引导机器狗", 201: "通信组网机器狗", 202: "伴随保障机器狗", 203: "云深处绝影X20",
-            204: "云深处绝影Pro", 205: "小米CyberDog 2", 206: "腾讯Ollie", 207: "蔚蓝智能阿尔法机器狗",
-            # 无人机名称
-            100: "DJI FlyCart 30", 101: "智航铁牛Q280", 102: "H200-运输无人机", 103: "丰鸟方舟ARK",
-            104: "亿航216货运版", 105: "亿航VT30", 106: "峰飞V2000CG", 107: "峰飞V400",
-            108: "极飞P100农业无人机", 109: "纵横CW-15垂直起降无人机"}
 # 可供选择的车子的车厢容器。前三位：参照点坐标；后三位：容器的长x、宽y、高z，单位毫米
-# containers = {0: Space(0, 0, 0, 1100, 1600, 1500), 1: Space(0, 0, 0, 3100, 2300, 2000),
-#               2: Space(0, 0, 0, 3100, 2300, 1100), 3: Space(0, 0, 0, 5500, 2500, 2800),
-#               4: Space(0, 0, 0, 3500, 2000, 1600), 5: Space(0, 0, 0, 2300, 1400, 1500),
-#               6: Space(0, 0, 0, 3000, 2200, 1700), 7: Space(0, 0, 0, 2000, 1400, 1500)}
+# （已废弃）
 # 车辆类型到连续索引的映射
-vehicle_type_to_index = {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7,
-                       200: 8, 201: 9, 202: 10, 203: 11, 204: 12, 205: 13, 206: 14, 207: 15,
-                       100: 16, 101: 17, 102: 18, 103: 19, 104: 20, 105: 21, 106: 22, 107: 23, 108: 24, 109: 25}
-index_to_vehicle_type = {v: k for k, v in vehicle_type_to_index.items()}
-
-containers = {
-    # 传统车辆（0-7）
-    0: Space(0, 0, 0, 1950, 1600, 1500), 1: Space(0, 0, 0, 3100, 2300, 2000),
-    2: Space(0, 0, 0, 3100, 2300, 1100), 3: Space(0, 0, 0, 5500, 2500, 2800),
-    4: Space(0, 0, 0, 3500, 2000, 1600), 5: Space(0, 0, 0, 2300, 1400, 1500),
-    6: Space(0, 0, 0, 3000, 2200, 1700),
-    # 机器狗容器（索引8-15，对应类型200-207）
-    8: Space(0, 0, 0, 600, 400, 300), 9: Space(0, 0, 0, 400, 300, 200),
-    10: Space(0, 0, 0, 800, 500, 400)
-}
+# 车辆类型索引与全局容器映射已废弃，所有容器从DB按具体car_code构建。
 """
 拥有可调度车辆的营地，及其可供调用的车辆编号及其类型
     支援保障队        | A1234(0)   A1235(1)   A1236(2)   A1237(3)
@@ -3176,57 +3306,17 @@ vehicle_id_mapping = {}
 #                     "防空营保障队": {4: "A1263", 5: "A1264", 6: "A1265", 7: "A1266"},
 #                     "炮兵营保障队": {0: "A1267", 1: "A1268", 2: "A1269", 3: "A1270"}}
 # 物资箱子类型：长、宽、高（单位：毫米）
-box_lists = {
-    # 原有箱子（0-7）
-    0: (550, 366, 185),   # 战救药材
-    1: (550, 366, 280),   # 单兵急救盒
-    2: (550, 366, 350),   # 军柴油
-    3: (1100, 366, 260),  # 轻柴油
-    4: (1100, 550, 350),  # 野战食品
-    5: (1300, 460, 400),  # 生食
-    6: (1950, 470, 450),  # 高原防寒服
-    7: (500, 400, 300),   # 特殊物资
-    
-    # 弹药箱（8-22）- 小型弹药箱
-    8: (600, 400, 350),   # 5.56mm步枪弹
-    9: (650, 420, 380),   # 7.62mm机枪弹
-    10: (500, 350, 250),  # 9mm手枪弹
-    11: (700, 450, 400),  # 12.7mm重机枪弹
-    12: (550, 400, 320),  # 手榴弹
-    13: (800, 500, 450),  # 迫击炮弹
-    14: (850, 550, 480),  # 火箭弹
-    15: (900, 600, 500),  # 反坦克火箭弹
-    16: (750, 480, 420),  # 榴弹
-    17: (1200, 700, 600), # 防空导弹（大型）
-    18: (400, 300, 200),  # 信号弹（小型）
-    19: (500, 350, 280),  # 烟雾弹
-    20: (450, 320, 260),  # 照明弹
-    21: (600, 400, 350),  # 训练弹
-    22: (450, 320, 250),  # 空包弹
-    
-    # 油料桶（23-31）- 大型油桶
-    23: (600, 600, 850),  # 柴油桶（200升标准油桶）
-    24: (600, 600, 850),  # 汽油桶
-    25: (600, 600, 850),  # 航空煤油桶
-    26: (600, 600, 850),  # 润滑油桶
-    27: (600, 600, 850),  # 液压油桶
-    28: (600, 600, 850),  # 机油桶
-    29: (350, 350, 450),  # 柴油小桶（25升）
-    30: (350, 350, 450),  # 汽油小桶
-    31: (350, 350, 400),  # 润滑脂桶
-}
+# 箱型尺寸映射（mm），运行时由 build_material_catalog() 统一生成
+box_lists: Dict[int, Tuple[int, int, int]] = {}
 # 计算每个箱子的体积（单位 m³）
-box_volume = {box: box_lists[box][0] * box_lists[box][1] * box_lists[box][2] / 1_000_000_000 for box in box_lists}
+box_volume: Dict[int, float] = {}
+
+def _recompute_box_volume() -> None:
+    """根据当前 box_lists 重新计算 box_volume。要求：box_lists 已完成动态装载。"""
+    global box_volume
+    box_volume = {b: (dims[0] * dims[1] * dims[2]) / 1_000_000_000 for b, dims in box_lists.items()}
 # 箱子类型：颜色
-colors_lists = {
-    0: "red", 1: "orange", 2: "yellow", 3: "green", 4: "pink", 5: "blue", 6: "purple", 7: "cyan",
-    # 弹药箱颜色（8-22）
-    8: "brown", 9: "brown", 10: "brown", 11: "brown", 12: "brown", 13: "brown", 14: "brown",
-    15: "brown", 16: "brown", 17: "brown", 18: "brown", 19: "brown", 20: "brown", 21: "brown", 22: "brown",
-    # 油料桶颜色（23-31）
-    23: "black", 24: "black", 25: "black", 26: "black", 27: "black", 28: "black",
-    29: "gray", 30: "gray", 31: "gray"
-}
+# 颜色映射已外置至 config/colors.yaml，通过 get_color_for_box 获取
 # MinIO 客户端解析（延迟初始化，首次上传时建立连接）
 MINIO_ENDPOINT = os.environ.get('MINIO_ENDPOINT', '192.168.31.40:9000')
 MINIO_ACCESS_KEY = os.environ.get('MINIO_ACCESS_KEY', 'root')

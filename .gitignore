@@ -14,6 +14,8 @@ venv_*/
 ENV/
 env/
 .venv
+# 项目本地虚拟环境
+venv_astar/
 
 # IDE
 .vscode/
@@ -51,6 +53,10 @@ nohup.out
 
 # 历史备份目录
 old/
+
+# 本地配置/文档缓存
+.trae/
+config/docs/
 
 # 测试输出
 .pytest_cache/

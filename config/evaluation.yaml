@@ -1,0 +1,11 @@
+method:
+  include_uav: true
+  include_robot_dog: true
+  uav_method: density_based          # density_based | explicit_volume
+  robot_dog_method: density_based    # density_based | explicit_volume
+  explicit_volume_field: max_load_volume
+
+density:
+  min: 200.0     # kg/m^3
+  max: 3000.0    # kg/m^3
+

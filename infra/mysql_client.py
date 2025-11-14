@@ -1,5 +1,5 @@
 """
-MySQL 客户端封装（强类型、结构化日志、无降级）。
+MySQL 客户端封装。
 """
 from __future__ import annotations
 
